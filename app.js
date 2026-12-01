@@ -7,7 +7,16 @@
 /* Numéro de version affiché à l'écran (bandeau du haut) : à augmenter à chaque modification. */
 /* v118 : sur smartphone, le bandeau ne garde que ←, 🏠, le volume et ☰ ; les autres icônes passent dans le menu ☰. */
 /* v119 : la voix utilise aussi les écritures publiées par l'atelier de prononciation (commun aux trois applications). */
-const APP_VERSION = 'v119';
+/* v120 : l'explication de la question s'écrit sur le tableau, sous la phrase ; les sorciers parlent dans la marge
+   (sous la réponse), plus sur le tableau ; option gaucher (marge à gauche), réglée dans 🎨, commune aux applications. */
+function versLeTableau() {
+  const d = $('nat-correction-details'), s = $('nat-sentence');
+  if (!d || !s || !d.innerHTML.trim()) return;
+  s.querySelector('.mm-explic-tableau')?.remove();
+  s.insertAdjacentHTML('beforeend', `<span class="mm-explic-tableau">${d.innerHTML}</span>`);
+  d.innerHTML = '';
+}
+const APP_VERSION = 'v120';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1895,6 +1904,7 @@ function finishQuestion3(reussi) {
   $('nat-correction-details').innerHTML = nbspFr(`« <strong>${mot.texte}</strong> » est ${nature.article}. Sa fonction : <strong class="fn-red">${esc(f.nom.charAt(0).toLowerCase() + f.nom.slice(1))}</strong>.`
     + (quest ? `<br>La question à se poser : « ${esc(quest)} »` : '')
     + `<br><span class="formule">${esc(f.exemples)}</span><br>${f.explicationHtml || rich(f.explication)}`);
+  versLeTableau();   /* v120 : l'explication s'écrit sur le tableau */
   $('nat-correction').classList.remove('hidden');
   const tout = reussi && game.natureOk, rien = !reussi && !game.natureOk;
   $('nat-verdict-square').className = `verdict-square ${tout ? 'correct' : rien ? 'wrong' : 'half'}`;
@@ -2223,6 +2233,7 @@ function finishQuestionGN() {
   game.score = Math.round((game.score + part) * 100) / 100;
   $('nat-instruction').textContent = 'Le groupe nominal est analysé !';
   $('nat-correction-details').innerHTML = nbspFr(resumeGN(q, true));
+  versLeTableau();   /* v120 : l'explication s'écrit sur le tableau */
   $('nat-correction').classList.remove('hidden');
   $('nat-verdict-square').className = `verdict-square ${part === 1 ? 'correct' : part === 0 ? 'wrong' : 'half'}`;
   $('nat-next-button').textContent = game.index + 1 < game.questions.length ? 'Suivant →' : 'Voir mon résultat →';
@@ -2539,6 +2550,7 @@ function finishQuestionGV() {
   game.score = Math.round((game.score + part) * 100) / 100;
   $('nat-instruction').textContent = 'La phrase est analysée !';
   $('nat-correction-details').innerHTML = nbspFr(resumeGV(q, true));
+  versLeTableau();   /* v120 : l'explication s'écrit sur le tableau */
   $('nat-correction').classList.remove('hidden');
   $('nat-verdict-square').className = `verdict-square ${part === 1 ? 'correct' : part === 0 ? 'wrong' : 'half'}`;
   $('nat-next-button').textContent = game.index + 1 < game.questions.length ? 'Suivant →' : 'Voir mon résultat →';
@@ -3127,6 +3139,7 @@ function finishQuestion(reussi, nature, mot) {
   });
   document.querySelectorAll('.sentence .w.target').forEach((w) => w.classList.add('found'));
   $('nat-correction-details').innerHTML = nbspFr(`« <strong>${mot.texte}</strong> » est ${nature.article}.<br>${nature.explicationHtml || esc(nature.explication)}`);
+  versLeTableau();   /* v120 : l'explication s'écrit sur le tableau */
   $('nat-correction').classList.remove('hidden');
   $('nat-verdict-square').className = `verdict-square ${reussi ? 'correct' : 'wrong'}`;
   $('nat-next-button').textContent = game.index + 1 < game.questions.length ? 'Suivant →' : 'Voir mon résultat →';
@@ -7153,6 +7166,21 @@ document.querySelectorAll('input[name="ambiance"]').forEach((r) => r.addEventLis
   ambiance = r.value; applyAmbiance(ambiance);
   try { localStorage.setItem('mnemogram-ambiance', ambiance); } catch (e) {}
 }));
+/* v120 : DROITIER OU GAUCHER (comme dans MNEMART) — la marge (consigne, réponses, sorciers) passe à droite ou à gauche
+   du tableau. Pourquoi : un gaucher qui touche l'écran ou tient la souris de la main gauche ne doit pas cacher le
+   tableau avec son bras. Le choix est gardé sur l'appareil, sous le même nom pour MNEMOGRAM, MNEMOMATHS,
+   MNEMOSCIENCES et MNEMORTHO (même site) : il suffit de le régler une fois. */
+function applyLateralite(gaucher) { document.body.classList.toggle('lefty', !!gaucher); }
+let gaucher = false; try { gaucher = localStorage.getItem('handedness') === 'lefty'; } catch (e) {}
+applyLateralite(gaucher);
+document.querySelectorAll('input[name="lateralite"]').forEach((r) => {
+  r.checked = (r.value === 'gauche') === gaucher;
+  r.addEventListener('change', () => {
+    if (!r.checked) return;
+    gaucher = r.value === 'gauche'; applyLateralite(gaucher);
+    try { localStorage.setItem('handedness', gaucher ? 'lefty' : 'righty'); } catch (e) {}
+  });
+});
 document.addEventListener('click', (e) => { const p = $('ambiance-picker'); if (!p.classList.contains('hidden') && !p.contains(e.target) && e.target.id !== 'global-ambiance-button') p.classList.add('hidden'); });
 ['mentions-modal', 'contact-modal', 'info-modal'].forEach((id) => {
   $(id).addEventListener('click', (e) => { if (e.target.id === id || e.target.closest('[data-close]')) $(id).classList.add('hidden'); });
