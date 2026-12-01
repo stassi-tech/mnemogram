@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Atelier de textes — MNEMOGRAM</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:Arial,sans-serif;background:#f6f4ef;color:#222;font-size:15px}
+header{background:#fff;border-bottom:1px solid #ddd7c8;padding:12px 16px}
+h1{font-size:1.2rem;margin:0}
+h1 small{font-size:.65em;color:#777;margin-left:8px}
+.wrap{max-width:1000px;margin:0 auto;padding:14px}
+.etapes{background:#fff8dc;border:1px solid #ead9a0;border-radius:8px;padding:12px 16px;line-height:1.55;font-size:.93rem}
+.etapes ol{margin:4px 0 0;padding-left:22px}
+.boutons{display:flex;gap:12px;flex-wrap:wrap;margin:14px 0}
+button,.bouton{font:inherit;font-weight:700;cursor:pointer;border-radius:8px;padding:12px 18px;border:2px solid #1c3a8a;background:#1c3a8a;color:#fff}
+button:disabled{opacity:.45;cursor:default}
+#bSave{background:#1f7a4d;border-color:#1f7a4d}
+input[type=file]{display:none}
+.st{padding:10px 14px;border-radius:8px;background:#fff;border:1px solid #ddd7c8;font-size:.95rem;margin:0 0 12px}
+.st.ok{background:#e7f4ec;border-color:#9fd0b2;color:#14532d;font-weight:700}
+.st.warn{background:#fdecea;border-color:#f0b4ac;color:#8a1f12;font-weight:700}
+.avis{background:#fff;border:1px solid #f0b4ac;border-radius:8px;padding:8px 14px;margin:0 0 12px;font-size:.9rem;color:#8a1f12}
+.avis ul{margin:4px 0;padding-left:20px}
+#apercu{width:100%;height:calc(100vh - 330px);min-height:420px;border:1px solid #ddd7c8;border-radius:8px;background:#fff}
+#drop.sur{outline:3px dashed #1c3a8a;outline-offset:4px}
+.hidden{display:none!important}
+</style>
+</head>
+<body id="drop">
+<header><h1>Atelier de textes MNEMOGRAM<small id="ver"></small></h1></header>
+<div class="wrap">
+  <div class="etapes">
+    <strong>Vos fiches et vos textes d'exercices s'écrivent dans Word.</strong> L'atelier ne garde rien et ne modifie jamais votre Word : il le lit et en fabrique la page de la fiche, ou le fichier des textes (« textes-….js »), pour l'application.
+    <ol>
+      <li>Écrivez ou corrigez dans <strong>Word</strong> une fiche, ou les textes d'une série d'exercices (« textes CE1-CE2 les mots »…), et enregistrez avec Word (dossier <strong>Documents\MNEMOGRAM\fiches Word</strong>).</li>
+      <li>Ici, appuyez sur <strong>« 1. Ouvrir mon fichier Word »</strong> et choisissez ce fichier (ou faites-le glisser sur cette page).</li>
+      <li>Vérifiez l'aperçu, en bas, et lisez ce que l'atelier signale en rouge (accolade oubliée, étiquette inconnue…) : corrigez-le dans le Word.</li>
+      <li>Appuyez sur <strong>« 2. Enregistrer pour l'application »</strong> : la fenêtre Windows s'ouvre ; choisissez le dossier <strong>Documents\MNEMOGRAM\éléments à uploader</strong>, gardez le nom proposé (fiche-….html ou textes-….js) et acceptez de remplacer l'ancien fichier.</li>
+      <li>Déposez ensuite ce fichier sur GitHub, comme d'habitude.</li>
+    </ol>
+  </div>
+  <div class="boutons">
+    <label class="bouton" for="fWord">📄 1. Ouvrir mon fichier Word</label>
+    <input type="file" id="fWord" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+    <button id="bSave" disabled>💾 2. Enregistrer pour l'application</button>
+  </div>
+  <p class="st" id="st">Aucun fichier Word ouvert pour l'instant.</p>
+  <div class="avis hidden" id="avis"></div>
+  <iframe id="apercu" title="Aperçu de la fiche"></iframe>
+</div>
+<script>
+/* MNEMOGRAM — d'un fichier Word (.docx) à une fiche (fiche-nature.html ou fiche-fonction.html).
+   Le Word est écrit et enregistré par Stéphane ; ce code le lit sans le modifier.
+   Forme attendue du Word :
+     - style « Titre »   : le titre de la fiche (« Fiche fonction des mots ») ;
+     - texte normal      : l'introduction, jusqu'au premier « Titre 1 » ;
+     - style « Titre 1 » : un groupe (« 1. Dans le groupe verbal : la phrase de description ») ;
+     - une ligne qui finit par [code] (ou en style « Titre 2 ») : une étape, une nature ou une fonction ;
+       le code entre crochets ([F.att], [N], [M.verbe-etat]…) est ce que le jeu reconnaît ;
+     - puis des lignes « Formule : … » (ou « Exemples : … »), « Explication : … », « Remarque : … » ;
+       une ligne sans étiquette continue la précédente.
+   Le gras et l'italique du Word sont gardés ; tout le reste est écrit en noir.
+   Une ligne qui commence par « Mode d'emploi » est ignorée. */
+
+/* --- lire le .docx (c'est un fichier zip) --- */
+async function lireZip(buf) {
+  const v = new DataView(buf), u8 = new Uint8Array(buf);
+  let eocd = -1;
+  for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 70000); i--) if (v.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error('Ce fichier n\'est pas un document Word (.docx).');
+  const n = v.getUint16(eocd + 10, true); let p = v.getUint32(eocd + 16, true);
+  const fichiers = {};
+  for (let k = 0; k < n; k++) {
+    const meth = v.getUint16(p + 10, true), csize = v.getUint32(p + 20, true);
+    const nl = v.getUint16(p + 28, true), xl = v.getUint16(p + 30, true), cl = v.getUint16(p + 32, true), off = v.getUint32(p + 42, true);
+    const nom = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nl));
+    fichiers[nom] = { meth, csize, off };
+    p += 46 + nl + xl + cl;
+  }
+  return async (nom) => {
+    const f = fichiers[nom]; if (!f) return null;
+    const lnl = v.getUint16(f.off + 26, true), lxl = v.getUint16(f.off + 28, true);
+    const data = u8.subarray(f.off + 30 + lnl + lxl, f.off + 30 + lnl + lxl + f.csize);
+    if (f.meth === 0) return new TextDecoder().decode(data);
+    const s = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    return new TextDecoder().decode(await new Response(s).arrayBuffer());
+  };
+}
+
+/* --- les paragraphes du Word : style + morceaux de texte (gras, italique) --- */
+async function paragraphesWord(buf) {
+  const lire = await lireZip(buf);
+  const xml = await lire('word/document.xml');
+  if (!xml) throw new Error('Ce fichier n\'est pas un document Word (.docx).');
+  const P = new DOMParser();
+  const noms = {};
+  const sx = await lire('word/styles.xml');
+  if (sx) {
+    const sd = P.parseFromString(sx, 'application/xml');
+    for (const st of sd.getElementsByTagName('w:style')) {
+      const nm = st.getElementsByTagName('w:name')[0];
+      noms[st.getAttribute('w:styleId')] = (nm ? nm.getAttribute('w:val') : '').toLowerCase();
+    }
+  }
+  const doc = P.parseFromString(xml, 'application/xml');
+  const actif = (el) => el && !['0', 'false', 'off'].includes(el.getAttribute('w:val') || '');
+  const out = [];
+  for (const p of doc.getElementsByTagName('w:p')) {
+    const ps = p.getElementsByTagName('w:pStyle')[0];
+    const id = ps ? ps.getAttribute('w:val') : '';
+    const nom = (noms[id] || id || '').toLowerCase();
+    const style = /^(title|titre)$/.test(nom) ? 'titre' : /^(heading|titre) ?1$/.test(nom) ? 't1' : /^(heading|titre) ?2$/.test(nom) ? 't2' : '';
+    const morceaux = [];
+    for (const r of p.getElementsByTagName('w:r')) {
+      if (r.parentNode && r.parentNode.nodeName === 'w:del') continue;
+      const rp = r.getElementsByTagName('w:rPr')[0];
+      const b = rp ? actif(rp.getElementsByTagName('w:b')[0]) : false;
+      const i = rp ? actif(rp.getElementsByTagName('w:i')[0]) : false;
+      let t = '';
+      for (const c of r.childNodes) {
+        if (c.nodeName === 'w:t') t += c.textContent;
+        else if (c.nodeName === 'w:tab') t += ' ';
+        else if (c.nodeName === 'w:br' || c.nodeName === 'w:cr') t += '\n';
+        else if (c.nodeName === 'w:noBreakHyphen') t += '-';
+      }
+      if (!t) continue;
+      const der = morceaux[morceaux.length - 1];
+      if (der && der.b === b && der.i === i) der.t += t; else morceaux.push({ t, b, i });
+    }
+    out.push({ style, morceaux, texte: morceaux.map((m) => m.t).join('') });
+  }
+  return out;
+}
+
+/* --- du texte au HTML : on échappe, on garde gras et italique, espaces insécables à la française --- */
+const echap = (t) => String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const fr = (h) => h.replace(/« /g, '«&nbsp;').replace(/ »/g, '&nbsp;»').replace(/ ([!?:;])/g, '&nbsp;$1').replace(/\n/g, '<br>');
+function enHtml(morceaux) {
+  return fr(morceaux.map((m) => {
+    let h = echap(m.t);
+    if (!h.trim()) return h;
+    /* les espaces au bord restent hors du gras */
+    const a = h.match(/^\s*/)[0], z = h.match(/\s*$/)[0]; h = h.trim();
+    if (m.i) h = `<em>${h}</em>`;
+    if (m.b) h = `<strong>${h}</strong>`;
+    return a + h + z;
+  }).join('')).trim();
+}
+/* enlève les n premiers caractères (l'étiquette « Formule : ») ou un bout de fin (le [code]) */
+function couperDebut(morceaux, n) {
+  const r = morceaux.map((m) => ({ ...m }));
+  while (n > 0 && r.length) { const m = r[0]; if (m.t.length <= n) { n -= m.t.length; r.shift(); } else { m.t = m.t.slice(n); n = 0; } }
+  return r;
+}
+function couperFin(morceaux, n) {
+  const r = morceaux.map((m) => ({ ...m }));
+  while (n > 0 && r.length) { const m = r[r.length - 1]; if (m.t.length <= n) { n -= m.t.length; r.pop(); } else { m.t = m.t.slice(0, m.t.length - n); n = 0; } }
+  return r;
+}
+
+/* --- le Word devient les données de la fiche --- */
+async function ficheDepuisWord(buf) {
+  const paras = await paragraphesWord(buf);
+  const data = { titre: '', intro: [], groupes: [], natures: [] };
+  const avis = [];
+  let groupe = null, n = null, champ = null, nAuto = 0;
+  const ETIQ = /^\s*(formules?|exemples?|explications?|remarques?)\s*:\s*/i;
+  for (const p of paras) {
+    const t = p.texte.trim();
+    if (!t) { champ = n ? champ : null; continue; }
+    if (/^mode d.emploi/i.test(t)) continue;
+    if (p.style === 'titre' && !data.titre) { data.titre = t; continue; }
+    if (p.style === 't1') { groupe = { cle: `g${data.groupes.length + 1}`, titre: enHtml(p.morceaux).replace(/<\/?(strong|em)>/g, '') }; data.groupes.push(groupe); n = null; champ = null; continue; }
+    const code = t.match(/\[\s*([A-Za-z][\w.\-]*)\s*\]\s*$/);
+    if (code || p.style === 't2') {
+      let m = p.morceaux;
+      if (code) { const fin = p.texte.length - p.texte.trimEnd().length + code[0].trimEnd().length; m = couperFin(m, fin); }
+      if (!groupe) { groupe = { cle: 'g1', titre: '' }; data.groupes.push(groupe); }
+      n = { code: code ? code[1] : `M.etape${++nAuto}`, groupe: groupe.cle, nom: enHtml(m).replace(/<\/?(strong|em)>/g, ''), exemples: [], explication: [], remarque: [] };
+      if (!code) avis.push(`« ${t} » n'a pas de code entre crochets : le jeu ne pourra pas s'en servir (la fiche l'affiche quand même).`);
+      data.natures.push(n); champ = null; continue;
+    }
+    const et = t.match(ETIQ);
+    if (n && et) {
+      const mot = et[1].toLowerCase();
+      champ = /^(formule|exemple)/.test(mot) ? 'exemples' : /^explication/.test(mot) ? 'explication' : 'remarque';
+      const debut = p.texte.length - p.texte.replace(ETIQ, '').length;
+      const h = enHtml(couperDebut(p.morceaux, debut));
+      if (h) n[champ].push(h);
+      continue;
+    }
+    if (n) { n[champ || 'explication'].push(enHtml(p.morceaux)); continue; }
+    data.intro.push(enHtml(p.morceaux));
+  }
+  if (!data.titre) avis.push('Le Word n\'a pas de ligne en style « Titre » : la fiche n\'aura pas de titre.');
+  data.natures.forEach((x) => {
+    ['exemples', 'explication', 'remarque'].forEach((k) => { x[k] = x[k].join('<br>'); });
+    if (!x.explication) avis.push(`« ${x.nom} » n'a pas de ligne « Explication : ».`);
+  });
+  const vus = {};
+  data.natures.forEach((x) => { if (vus[x.code]) avis.push(`Le code [${x.code}] apparaît deux fois.`); vus[x.code] = true; });
+  return { data, avis };
+}
+
+/* --- la page de la fiche : tout en noir ; le gras et l'italique du Word --- */
+function ficheHtml(data) {
+  const sec = (n) => `
+    <section class="nature" data-code="${echap(n.code)}">
+      <h3 class="nom">${n.nom}</h3>
+      <p class="exemples${/^[FM]\./.test(n.code) ? ' formule' : ''}">${n.exemples}</p>
+      <p class="explication">${n.explication}</p>${n.remarque ? `
+      <p class="remarque">${n.remarque}</p>` : ''}
+    </section>`;
+  return `<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MNEMOGRAM — ${echap(data.titre)}</title>
+<!--
+  UNE FICHE DE MNEMOGRAM, fabriquée par l'atelier de textes à partir d'un fichier Word.
+  Pour la modifier : modifier le Word, puis le redonner à l'atelier (outils\\atelier-textes-mnemogram.html).
+  Le jeu lit, pour chaque nature ou fonction (data-code), la ligne « explication » : c'est ce qui s'affiche
+  sous les boutons et ce que dit la voix.
+-->
+<style>
+  body { margin:0; padding:24px 28px 40px; font-family:Arial,sans-serif; color:#000; background:#fff; line-height:1.45; }
+  h1 { font-family:Georgia,serif; font-size:1.5rem; margin:0 0 6px; }
+  .intro p { font-size:.95rem; margin:0 0 6px; }
+  .intro { margin:0 0 18px; }
+  h2 { font-size:1.05rem; margin:24px 0 8px; }
+  .nature { display:grid; grid-template-columns:220px 1fr; gap:4px 16px; padding:10px 0; border-top:1px solid #ccc; }
+  .nature .nom { grid-row:span 3; margin:0; font-size:1rem; }
+  .nature p { margin:0; font-size:.95rem; }
+  .nature .exemples { font-style:italic; }
+  .nature .exemples.formule { font-style:normal; font-weight:700; }
+  @media (max-width:600px) { body { padding:16px; } .nature { grid-template-columns:1fr; } .nature .nom { grid-row:auto; } }
+</style>
+</head>
+<body>
+  <h1>${echap(data.titre)}</h1>
+  <div class="intro">${data.intro.map((x) => `<p>${x}</p>`).join('')}</div>
+${data.groupes.map((g) => `
+  ${g.titre ? `<h2>${g.titre}</h2>` : ''}${data.natures.filter((n) => n.groupe === g.cle).map(sec).join('')}
+`).join('')}
+</body>
+</html>
+`;
+}
+/* le nom du fichier suit le titre : « Fiche fonction des mots » → fiche-fonction.html ; (v18) « Fiche temps et modes… » → fiche-temps.html ; (v19) « Fiche phrase et propositions » → fiche-phrase.html ; (v20) « Fiche transformations de phrase » → fiche-transformations.html */
+const nomFiche = (data) => (/transformation/i.test(data.titre) ? 'fiche-transformations.html' : /phrase|proposition/i.test(data.titre) ? 'fiche-phrase.html' : /temps|mode/i.test(data.titre) ? 'fiche-temps.html' : /fonction/i.test(data.titre) ? 'fiche-fonction.html' : 'fiche-nature.html');
+
+
+const TOOL_VERSION = 'v40';
+/* ---------------------------------------------------------------------------------------------------------
+   v21 : LES TEXTES DES EXERCICES. Un Word « Textes CE1 – CE2 · Les mots [textes-ce-mots] » :
+     - style « Titre 1 » : un exercice, avec son code entre crochets à la fin ([ce-noms]) ;
+     - style « Titre 2 » : le titre d'un texte ; le texte suit en style normal ;
+     - le reste (italiques sous les exercices, introduction) n'est pas lu.
+   L'atelier traduit l'écriture lisible ({chat|nom commun}, {(chat)>chats|nom commun}…) en écriture de
+   l'application, vérifie, compte les éléments, et fabrique « textes-ce-mots.js ».
+   --------------------------------------------------------------------------------------------------------- */
+/* MNEMOGRAM — textes des exercices : de l'écriture lisible (Word) à l'écriture de l'application, et retour. */
+const NAT_TF = { nc: 'nom commun', np: 'nom propre', adj: 'adjectif', v: 'verbe', det: 'déterminant', int: 'interrogative', imp: 'impérative', neg: 'négative', aff: 'affirmative', att: 'adjectif attribut', pp: 'participe passé', ppa: 'participe passé avec avoir', pas: 'forme passive', act: 'forme active', imps: 'tournure impersonnelle', ind: 'discours indirect', pcq: 'parce que', car: 'car', eneff: 'en effet', acd: 'à cause de', gra: 'grâce à', donc: 'donc', sbq: 'si bien que', cpq: "c'est pourquoi", mais: 'mais', bq: 'bien que', malg: 'malgré', pourt: 'pourtant', ppr: 'participe passé pronominal', pprcod: 'pronominal, se COD', pprcoi: 'pronominal, se COI', pprapr: 'pronominal, COD placé après', pprav: 'pronominal, COD placé avant', ppress: 'essentiellement pronominal', nomin: 'nominalisation', rlog: 'rapport logique', rcoo: 'avec une conjonction de coordination', rsub: 'avec une conjonction de subordination', radv: 'avec un adverbe', rprep: 'avec une préposition' };
+const TYPE_SX = { d: 'déclarative', q: 'interrogative', i: 'impérative' };
+const FORME_SX = { a: 'affirmative', n: 'négative', ae: 'affirmative exclamative', ne: 'négative exclamative' };
+const VOIX_SX = { act: 'active', pass: 'passive' };
+const sansAcc = (x) => x.normalize('NFD').replace(/[̀-ͯ]/g, '');
+const cleEtiq = (x) => sansAcc(String(x).toLowerCase().replace(/[’`]/g, "'").replace(/\s*\(.*\)\s*$/, '').replace(/\s+/g, ' ').trim());
+const lisible = (nom) => nom.replace(/\s*\(.*\)\s*$/, '').trim().toLowerCase();
+const inverse = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [cleEtiq(v), k]));
+function versLisible(moteur, texte, labels, labels2) {
+  let t = texte;
+  if (moteur === 'tm') { const L = Object.fromEntries(labels), L2 = Object.fromEntries(labels2 || []); t = t.replace(/\{([^{}|]+)\|([^{}|]+)\|([^{}|]+)(?:\|([^{}|]+))?\}/g, (m, seg, code, c2, prec) => (labels2 && L2[c2] ? `{${seg}|${lisible(L[code] || code)}|${lisible(L2[c2])}${prec ? `|${prec}` : ''}}` : `{${seg}|${lisible(L[code] || code)}}`)); }
+  /* v37 : après « § », l'explication propre à la phrase : troisième partie « | explication » */
+  if (moteur === 'tf') t = t.replace(/\{(?:(\w+)::)?([^{}]+)\}/g, (m, n, c) => { const [corps, ex] = c.split('§'); if (!n && !ex) return m; return `{${corps}|${n ? NAT_TF[n] : ''}${ex ? `|${ex.trim()}` : ''}}`; });
+  if (moteur === 'sx') t = t.replace(/(\[([dqi])\]\s*)?\{(\w+)(?:\/(act|pass))?\|([^{}]+)\}/g, (m, av, ty, fo, vx, s) => { const v = vx ? `|${VOIX_SX[vx]}` : ''; return ty ? `{${s}|${TYPE_SX[ty]}|${FORME_SX[fo]}${v}}` : `{${s}|${FORME_SX[fo] || fo}${v}}`; });   /* v33 : la voix (4e – 3e) */   /* v33 : une proposition qui continue la phrase : sa forme seulement */
+  return t.replace(/\} ([.,])/g, '}$1');
+}
+function versInterne(moteur, texte, labels, avis, ou, labels2, opt) {
+  let t = String(texte).replace(/[’]/g, "'").replace(/[  ]/g, ' ').replace(/\s+/g, ' ').trim();
+  const ouv = (t.match(/\{/g) || []).length, fer = (t.match(/\}/g) || []).length;
+  if (ouv !== fer) avis.push(`${ou} : il y a ${ouv} accolade(s) ouvrante(s) « { » et ${fer} fermante(s) « } ».`);
+  if (moteur === 'tv') t.replace(/\{([^{}]*)\}/g, (m, c) => { if (c.includes('|') || c.includes('>')) avis.push(`${ou} : « ${m} » : ici, on met seulement les mots à trouver entre accolades.`); return m; });
+  if (moteur === 'tm') {
+    const L = {}; (labels || []).forEach(([code, nom]) => { L[cleEtiq(nom)] = code; L[cleEtiq(lisible(nom))] = code; });
+    const L2 = {}; (labels2 || []).forEach(([code, nom]) => { L2[cleEtiq(nom)] = code; L2[cleEtiq(lisible(nom))] = code; });
+    t = t.replace(/\{([^{}]*)\}/g, (m, c) => {
+      const p = c.split('|');
+      if (p.length < 2) { avis.push(`${ou} : « ${m} » : il manque l'étiquette après la barre « | ».`); return m; }
+      /* v38 : seconde étiquette facultative (la nature exacte d'un déterminant ou d'un pronom) */
+      if (labels2 && opt && p.length === 2) { const c1 = L[cleEtiq(p[1])]; if (c1) return `{${p[0].trim()}|${c1}|ind}`; }
+      if (labels2 && p.length !== 3 && p.length !== 4) { avis.push(`${ou} : « ${m} » : il faut le mot, puis les deux étiquettes (et, si l'on veut, une précision), séparés par « | ».`); return m; }
+      const code = L[cleEtiq(p[1])];
+      if (!code) { avis.push(`${ou} : « ${m} » : je ne connais pas l'étiquette « ${p[1].trim()} » (étiquettes possibles : ${(labels || []).map((x) => lisible(x[1])).join(', ')}).`); return m; }
+      if (!labels2) return `{${p[0].trim()}|${code}|ind}`;
+      const c2 = L2[cleEtiq(p[2])];
+      if (!c2) { avis.push(`${ou} : « ${m} » : je ne connais pas l'étiquette « ${p[2].trim()} » (étiquettes possibles : ${labels2.map((x) => lisible(x[1])).join(', ')}).`); return m; }
+      return `{${p[0].trim()}|${code}|${c2}${p[3] && p[3].trim() ? `|${p[3].trim()}` : ''}}`;
+    });
+  }
+  if (moteur === 'tf') {
+    const N = inverse(NAT_TF);
+    t = t.replace(/\{([^{}]*)\}/g, (m, c) => {
+      if (!c.includes('>')) { avis.push(`${ou} : « ${m} » : il manque la flèche « > » entre ce qu'on voit et ce qu'il faut écrire.`); return m; }
+      const p = c.split('|');
+      if (p.length < 2) return `{${c.trim()}}`;
+      const ex = p.length > 2 && p.slice(2).join('|').trim() ? `§${p.slice(2).join('|').trim()}` : '';
+      if (!p[1].trim()) return `{${p[0].trim()}${ex}}`;
+      const n = N[cleEtiq(p[1])];
+      if (!n) { avis.push(`${ou} : « ${m} » : je ne connais pas « ${p[1].trim()} » (possibles : ${Object.values(NAT_TF).join(', ')}).`); return m; }
+      return `{${n}::${p[0].trim()}${ex}}`;
+    });
+  }
+  if (moteur === 'sx') {
+    const T = inverse(TYPE_SX), F = inverse(FORME_SX);
+    t = t.replace(/\{([^{}]*)\}/g, (m, c) => {
+      const p = c.split('|');
+      let vx = '';
+      if (p.length > 2 && inverse(VOIX_SX)[cleEtiq(p[p.length - 1])]) vx = `/${inverse(VOIX_SX)[cleEtiq(p.pop())]}`;
+      if (p.length === 2) { const fo2 = F[cleEtiq(p[1])]; if (!fo2) { avis.push(`${ou} : « ${m} » : forme inconnue « ${p[1].trim()} » (affirmative, négative, affirmative exclamative, négative exclamative).`); return m; } return `{${fo2}${vx}|${p[0].trim()}}`; }
+      if (p.length !== 3) { avis.push(`${ou} : « ${m} » : il faut la phrase, puis son type, puis sa forme, séparés par « | » (ou, pour une proposition qui continue la phrase, la proposition puis sa forme).`); return m; }
+      const ty = T[cleEtiq(p[1])], fo = F[cleEtiq(p[2])];
+      if (!ty) avis.push(`${ou} : « ${m} » : type inconnu « ${p[1].trim()} » (déclarative, interrogative, impérative).`);
+      if (!fo) avis.push(`${ou} : « ${m} » : forme inconnue « ${p[2].trim()} » (affirmative, négative, affirmative exclamative, négative exclamative).`);
+      return ty && fo ? `[${ty}] {${fo}${vx}|${p[0].trim()}}` : m;
+    });
+  }
+  return t;
+}
+
+const EXERCICES = {"ce-noms": {"moteur": "tv", "labels": null, "labels2": null, "nom": "Exercice 1", "titre": "Trouver les noms communs et les noms propres"}, "ce-ncnp": {"moteur": "tm", "labels": [["nc", "Nom commun"], ["np", "Nom propre"]], "labels2": null, "nom": "Exercice 2", "titre": "Nom commun ou nom propre"}, "ce-dets": {"moteur": "tv", "labels": null, "labels2": null, "nom": "Exercice 3", "titre": "Trouver les déterminants"}, "ce-det3": {"moteur": "tm", "labels": [["art", "Article"], ["poss", "Déterminant possessif"], ["dem", "Déterminant démonstratif"]], "labels2": null, "nom": "Exercice 4", "titre": "Les natures de déterminants"}, "ce-adjs": {"moteur": "tv", "labels": null, "labels2": null, "nom": "Exercice 5", "titre": "Trouver les adjectifs qualificatifs"}, "ce-genre": {"moteur": "tm", "labels": [["ms", "Masculin singulier"], ["fs", "Féminin singulier"], ["mp", "Masculin pluriel"], ["fp", "Féminin pluriel"]], "labels2": null, "nom": "Exercice 6", "titre": "Le genre et le nombre des noms communs"}, "ce-accord": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 7", "titre": "Accorder dans le groupe nominal"}, "ce-prons": {"moteur": "tv", "labels": null, "labels2": null, "nom": "Exercice 8", "titre": "Les pronoms personnels sujets"}, "ce-sujets": {"moteur": "tv", "labels": null, "labels2": null, "nom": "Exercice 9", "titre": "Trouver le sujet du verbe"}, "ce-svc": {"moteur": "tm", "labels": [["suj", "Sujet"], ["vb", "Verbe"], ["cpl", "Complément"]], "labels2": [["nnc", "Nom commun"], ["nnp", "Nom propre"], ["ngn", "Groupe nominal"], ["ngp", "Groupe prépositionnel"], ["nppers", "Pronom personnel"], ["nprel", "Pronom relatif"], ["nadj", "Adjectif qualificatif"], ["ngadj", "Groupe adjectival"], ["ngpart", "Groupe participial"], ["nadv", "Adverbe"], ["ngadv", "Groupe adverbial"], ["nginf", "Groupe infinitif"], ["nger", "Gérondif"], ["nvb", "Verbe"], ["ninf", "Verbe à l'infinitif"], ["npp", "Participe passé"], ["npind", "Pronom indéfini"], ["npsrel", "Proposition subordonnée relative"], ["npsconj", "Proposition subordonnée conjonctive"]], "nom": "Exercice 10", "titre": "Sujet, verbe, complément"}, "ce-ccp": {"moteur": "tv", "labels": null, "labels2": null, "nom": "Exercice 11", "titre": "Les compléments de phrase"}, "ce-nat5": {"moteur": "tm", "labels": [["nc", "Nom commun"], ["np", "Nom propre"], ["det", "Déterminant"], ["adj", "Adjectif qualificatif"], ["verbe", "Verbe"], ["pron", "Pronom"], ["det.partd", "Article défini"], ["det.parti", "Article indéfini"], ["det.partp", "Article partitif"], ["det.dposs", "Déterminant possessif"], ["det.ddem", "Déterminant démonstratif"], ["det.ddind", "Déterminant indéfini"], ["pron.nppers", "Pronom personnel"], ["pron.nprel", "Pronom relatif"], ["pron.npind", "Pronom indéfini"], ["pron.nppos", "Pronom possessif"], ["pron.npdem", "Pronom démonstratif"], ["pron.npint", "Pronom interrogatif"]], "labels2": null, "nom": "Exercice 12", "titre": "Nom commun, nom propre, déterminant, adjectif qualificatif, verbe ou pronom ?"}, "ce-bilannat": {"moteur": "tm", "labels": [["nc", "Nom commun"], ["np", "Nom propre"], ["det", "Déterminant"], ["adj", "Adjectif qualificatif"], ["verbe", "Verbe"], ["pron", "Pronom"], ["det.partd", "Article défini"], ["det.parti", "Article indéfini"], ["det.partp", "Article partitif"], ["det.dposs", "Déterminant possessif"], ["det.ddem", "Déterminant démonstratif"], ["det.ddind", "Déterminant indéfini"], ["pron.nppers", "Pronom personnel"], ["pron.nprel", "Pronom relatif"], ["pron.npind", "Pronom indéfini"], ["pron.nppos", "Pronom possessif"], ["pron.npdem", "Pronom démonstratif"], ["pron.npint", "Pronom interrogatif"]], "labels2": null, "nom": "Bilan 1", "titre": "Reconnaître la nature des mots"}, "ce-bilanacc": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Bilan 2", "titre": "Accorder le groupe nominal et le verbe"}, "ce-verbe": {"moteur": "tv", "labels": null, "labels2": null, "nom": "Exercice 1", "titre": "Trouver le verbe conjugué"}, "ce-inf": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 2", "titre": "Trouver l'infinitif du verbe"}, "ce-quand": {"moteur": "tm", "labels": [["qpasse", "Passé"], ["qpres", "Présent"], ["qfut", "Futur"]], "labels2": null, "nom": "Exercice 3", "titre": "Passé, présent ou futur : quand se passe l'action ?"}, "ce-pres": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 4", "titre": "Le présent"}, "ce-fut": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 5", "titre": "Le futur"}, "ce-imp": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 6", "titre": "L'imparfait"}, "ce-pca": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 7", "titre": "Le passé composé avec avoir"}, "ce-pce": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 8", "titre": "Le passé composé avec être"}, "ce-etav": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 9", "titre": "Les verbes être et avoir"}, "ce-groupes": {"moteur": "tm", "labels": [["g1", "1er groupe"], ["g2", "2e groupe"], ["g3", "3e groupe"]], "labels2": null, "nom": "Exercice 10", "titre": "Les trois groupes de verbes"}, "temps1-ce": {"moteur": "tm", "labels": [["pres", "Présent"], ["imp", "Imparfait"], ["fut", "Futur simple"], ["pc", "Passé composé"]], "labels2": null, "nom": "Bilan 1", "titre": "Reconnaître le présent, l'imparfait, le futur et le passé composé dans un texte"}, "ce-bontemps": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Bilan 2", "titre": "Écrire les verbes au bon temps dans un texte"}, "ce-phr": {"moteur": "tm", "labels": [["ph", "Une phrase"], ["nph", "Pas une phrase"]], "labels2": null, "nom": "Exercice 1", "titre": "Phrase ou pas phrase ?"}, "ce-ponct": {"moteur": "tm", "labels": [["pt", "Point ( . )"], ["pi", "Point d'interrogation ( ? )"], ["pe", "Point d'exclamation ( ! )"]], "labels2": null, "nom": "Exercice 2", "titre": "La ponctuation de fin de phrase"}, "ce-types": {"moteur": "tm", "labels": [["decl", "Déclarative"], ["inter", "Interrogative"], ["imper", "Impérative"]], "labels2": null, "nom": "Exercice 3", "titre": "Les trois types de phrases"}, "ce-int": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 4", "titre": "Transformer en phrase interrogative"}, "ce-imper": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 5", "titre": "Transformer en phrase impérative"}, "ce-formes": {"moteur": "tm", "labels": [["faf", "Affirmative"], ["fn", "Négative"], ["fae", "Affirmative et exclamative"], ["fne", "Négative et exclamative"]], "labels2": null, "nom": "Exercice 6", "titre": "Les formes de phrases : affirmative, négative, exclamative"}, "ce-neg": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 7", "titre": "Transformer à la forme négative"}, "ce-paroles": {"moteur": "tv", "labels": null, "labels2": null, "nom": "Exercice 8", "titre": "Les paroles des personnages"}, "ce-guill": {"moteur": "tv", "labels": null, "labels2": null, "nom": "Exercice 9", "titre": "Placer les guillemets"}, "ce-tirets": {"moteur": "tm", "labels": [["leo", "Léo"], ["lina", "Lina"]], "labels2": null, "nom": "Exercice 10", "titre": "Le dialogue avec des tirets"}, "formes-ce": {"moteur": "sx", "labels": null, "labels2": null, "nom": "Bilan 1", "titre": "Reconnaître le type et la forme des phrases"}, "ce-transfo": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Bilan 2", "titre": "Transformer les phrases"}, "cm-nat": {"moteur": "tm", "labels": [["nc", "Nom commun"], ["np", "Nom propre"], ["det", "Déterminant"], ["adj", "Adjectif qualificatif"], ["verbe", "Verbe"], ["pron", "Pronom"], ["det.partd", "Article défini"], ["det.parti", "Article indéfini"], ["det.partp", "Article partitif"], ["det.dposs", "Déterminant possessif"], ["det.ddem", "Déterminant démonstratif"], ["det.ddind", "Déterminant indéfini"], ["pron.nppers", "Pronom personnel"], ["pron.nprel", "Pronom relatif"], ["pron.npind", "Pronom indéfini"], ["pron.nppos", "Pronom possessif"], ["pron.npdem", "Pronom démonstratif"], ["pron.npint", "Pronom interrogatif"]], "labels2": null, "nom": "Exercice 1", "titre": "Les natures des mots variables"}, "cm-inv": {"moteur": "tm", "labels": [["adv", "Adverbe"], ["prep", "Préposition"], ["cc", "Conjonction de coordination"]], "labels2": null, "nom": "Exercice 2", "titre": "Les mots invariables"}, "cm-detpron": {"moteur": "tm", "labels": [["poss", "Déterminant possessif"], ["dem", "Déterminant démonstratif"], ["ppos", "Pronom possessif"], ["pdem", "Pronom démonstratif"], ["pper", "Pronom personnel"]], "labels2": null, "nom": "Exercice 3", "titre": "Déterminant ou pronom ?"}, "cm-sujet": {"moteur": "tv", "labels": null, "labels2": null, "nom": "Exercice 4", "titre": "Trouver le sujet du verbe"}, "cm-cvcp": {"moteur": "tm", "labels": [["cv", "Complément du verbe"], ["cp", "Complément de phrase"]], "labels2": [["nnc", "Nom commun"], ["nnp", "Nom propre"], ["ngn", "Groupe nominal"], ["ngp", "Groupe prépositionnel"], ["nppers", "Pronom personnel"], ["nprel", "Pronom relatif"], ["nadj", "Adjectif qualificatif"], ["ngadj", "Groupe adjectival"], ["ngpart", "Groupe participial"], ["nadv", "Adverbe"], ["ngadv", "Groupe adverbial"], ["nginf", "Groupe infinitif"], ["nger", "Gérondif"], ["nvb", "Verbe"], ["ninf", "Verbe à l'infinitif"], ["npp", "Participe passé"], ["npind", "Pronom indéfini"], ["npsrel", "Proposition subordonnée relative"], ["npsconj", "Proposition subordonnée conjonctive"]], "nom": "Exercice 5", "titre": "Complément du verbe ou complément de phrase ?"}, "cm-attcv": {"moteur": "tm", "labels": [["att", "Attribut du sujet"], ["cv", "Complément du verbe"]], "labels2": [["nnc", "Nom commun"], ["nnp", "Nom propre"], ["ngn", "Groupe nominal"], ["ngp", "Groupe prépositionnel"], ["nppers", "Pronom personnel"], ["nprel", "Pronom relatif"], ["nadj", "Adjectif qualificatif"], ["ngadj", "Groupe adjectival"], ["ngpart", "Groupe participial"], ["nadv", "Adverbe"], ["ngadv", "Groupe adverbial"], ["nginf", "Groupe infinitif"], ["nger", "Gérondif"], ["nvb", "Verbe"], ["ninf", "Verbe à l'infinitif"], ["npp", "Participe passé"], ["npind", "Pronom indéfini"], ["npsrel", "Proposition subordonnée relative"], ["npsconj", "Proposition subordonnée conjonctive"]], "nom": "Exercice 6", "titre": "Attribut du sujet ou complément du verbe ?"}, "cm-epcn": {"moteur": "tm", "labels": [["epi", "Épithète"], ["cdn", "Complément du nom"]], "labels2": [["nnc", "Nom commun"], ["nnp", "Nom propre"], ["ngn", "Groupe nominal"], ["ngp", "Groupe prépositionnel"], ["nppers", "Pronom personnel"], ["nprel", "Pronom relatif"], ["nadj", "Adjectif qualificatif"], ["ngadj", "Groupe adjectival"], ["ngpart", "Groupe participial"], ["nadv", "Adverbe"], ["ngadv", "Groupe adverbial"], ["nginf", "Groupe infinitif"], ["nger", "Gérondif"], ["nvb", "Verbe"], ["ninf", "Verbe à l'infinitif"], ["npp", "Participe passé"], ["npind", "Pronom indéfini"], ["npsrel", "Proposition subordonnée relative"], ["npsconj", "Proposition subordonnée conjonctive"]], "nom": "Exercice 7", "titre": "Épithète ou complément du nom ?"}, "cm-accgn": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 8", "titre": "Accorder dans le groupe nominal"}, "cm-accsv": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 9", "titre": "Accorder le verbe avec son sujet"}, "cm-accatt": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 10", "titre": "Accorder l'attribut et le participe passé"}, "cm-bilannf": {"moteur": "tm", "labels": [["nc", "Nom commun"], ["np", "Nom propre"], ["adj", "Adjectif qualificatif"], ["pron", "Pronom"], ["pron.nppers", "Pronom personnel"], ["pron.nprel", "Pronom relatif"], ["pron.npind", "Pronom indéfini"], ["pron.nppos", "Pronom possessif"], ["pron.npdem", "Pronom démonstratif"], ["pron.npint", "Pronom interrogatif"]], "labels2": [["suj", "Sujet"], ["cv", "Complément du verbe"], ["cp", "Complément de phrase"], ["att", "Attribut du sujet"], ["epi", "Épithète"], ["cdn", "Complément du nom"]], "nom": "Bilan 1", "titre": "Nature et fonction des mots"}, "cm-bilanacc": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Bilan 2", "titre": "Tous les accords"}, "cm-pres": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 1", "titre": "Le présent des verbes irréguliers"}, "cm-fut": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 2", "titre": "Le futur"}, "cm-imp": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 3", "titre": "L'imparfait"}, "cm-ps": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 4", "titre": "Le passé simple"}, "cm-imps": {"moteur": "tm", "labels": [["imp", "Imparfait"], ["ps", "Passé simple"]], "labels2": null, "nom": "Exercice 5", "titre": "Imparfait ou passé simple ?"}, "cm-pc": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 6", "titre": "Le passé composé"}, "cm-pqp": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 7", "titre": "Le plus-que-parfait"}, "cm-cond": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 8", "titre": "Le conditionnel présent"}, "cm-imper": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 9", "titre": "L'impératif présent"}, "cm-recit": {"moteur": "tm", "labels": [["imp", "Imparfait"], ["ps", "Passé simple"], ["pqp", "Plus-que-parfait"]], "labels2": null, "nom": "Exercice 10", "titre": "Les temps du récit au passé"}, "temps1-cm": {"moteur": "tm", "labels": [["pres", "Présent"], ["imp", "Imparfait"], ["ps", "Passé simple"], ["fut", "Futur simple"], ["pc", "Passé composé"], ["pqp", "Plus-que-parfait"]], "labels2": [["ind", "Indicatif"], ["cond", "Conditionnel"], ["imp", "Impératif"]], "nom": "Bilan 1", "titre": "Reconnaître les temps et les modes"}, "cm-bontemps": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Bilan 2", "titre": "Écrire un récit au passé"}, "cm-phnv": {"moteur": "tm", "labels": [["pv", "Phrase verbale"], ["pn", "Phrase nominale"]], "labels2": null, "nom": "Exercice 1", "titre": "Phrase verbale ou phrase nominale ?"}, "cm-types": {"moteur": "tm", "labels": [["decl", "Déclarative"], ["inter", "Interrogative"], ["imper", "Impérative"]], "labels2": null, "nom": "Exercice 2", "titre": "Les trois types de phrases"}, "cm-formes4": {"moteur": "tm", "labels": [["faf", "Affirmative"], ["fn", "Négative"], ["fae", "Affirmative et exclamative"], ["fne", "Négative et exclamative"]], "labels2": null, "nom": "Exercice 3", "titre": "Les formes de phrases"}, "cm-neg2": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 4", "titre": "Les mots de la négation"}, "cm-int2": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 5", "titre": "Poser une question"}, "cm-simcomp": {"moteur": "tm", "labels": [["psim", "Phrase simple"], ["pcomp", "Phrase complexe"]], "labels2": null, "nom": "Exercice 6", "titre": "Phrase simple ou phrase complexe ?"}, "cm-jc": {"moteur": "tm", "labels": [["jux", "Propositions juxtaposées"], ["coo", "Propositions coordonnées"]], "labels2": null, "nom": "Exercice 7", "titre": "Propositions juxtaposées ou coordonnées ?"}, "cm-paroles": {"moteur": "tv", "labels": null, "labels2": null, "nom": "Exercice 8", "titre": "Le dialogue"}, "cm-disc": {"moteur": "tm", "labels": [["dd", "Discours direct"], ["di", "Discours indirect"]], "labels2": null, "nom": "Exercice 9", "titre": "Discours direct ou discours indirect ?"}, "cm-cc3": {"moteur": "tm", "labels": [["cl", "Complément de lieu"], ["ct", "Complément de temps"], ["cmn", "Complément de manière"]], "labels2": [["nnc", "Nom commun"], ["nnp", "Nom propre"], ["ngn", "Groupe nominal"], ["ngp", "Groupe prépositionnel"], ["nppers", "Pronom personnel"], ["nprel", "Pronom relatif"], ["nadj", "Adjectif qualificatif"], ["ngadj", "Groupe adjectival"], ["ngpart", "Groupe participial"], ["nadv", "Adverbe"], ["ngadv", "Groupe adverbial"], ["nginf", "Groupe infinitif"], ["nger", "Gérondif"], ["nvb", "Verbe"], ["ninf", "Verbe à l'infinitif"], ["npp", "Participe passé"], ["npind", "Pronom indéfini"], ["npsrel", "Proposition subordonnée relative"], ["npsconj", "Proposition subordonnée conjonctive"]], "nom": "Exercice 10", "titre": "Les compléments de lieu, de temps, de manière"}, "formes-cm": {"moteur": "sx", "labels": null, "labels2": null, "nom": "Bilan 1", "titre": "Reconnaître le type et la forme des phrases"}, "cm-transfo": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Bilan 2", "titre": "Transformer les phrases"}, "c65-nat": {"moteur": "tm", "labels": [["nc", "Nom commun"], ["np", "Nom propre"], ["det", "Déterminant"], ["adj", "Adjectif qualificatif"], ["pron", "Pronom"], ["verbe", "Verbe"], ["adv", "Adverbe"], ["prep", "Préposition"], ["cc", "Conjonction de coordination"], ["csub", "Conjonction de subordination"], ["det.partd", "Article défini"], ["det.parti", "Article indéfini"], ["det.partp", "Article partitif"], ["det.dposs", "Déterminant possessif"], ["det.ddem", "Déterminant démonstratif"], ["det.ddind", "Déterminant indéfini"], ["pron.nppers", "Pronom personnel"], ["pron.nprel", "Pronom relatif"], ["pron.npind", "Pronom indéfini"], ["pron.nppos", "Pronom possessif"], ["pron.npdem", "Pronom démonstratif"], ["pron.npint", "Pronom interrogatif"]], "labels2": null, "nom": "Exercice 1", "titre": "Toutes les natures de mots"}, "c65-pron": {"moteur": "tm", "labels": [["pper", "Pronom personnel"], ["ppos", "Pronom possessif"], ["pdem", "Pronom démonstratif"], ["prel", "Pronom relatif"], ["pind", "Pronom indéfini"], ["pint", "Pronom interrogatif"]], "labels2": null, "nom": "Exercice 2", "titre": "Les sortes de pronoms"}, "c65-det": {"moteur": "tm", "labels": [["artd", "Article défini"], ["arti", "Article indéfini"], ["artp", "Article partitif"], ["poss", "Déterminant possessif"], ["dem", "Déterminant démonstratif"], ["dind", "Déterminant indéfini"], ["dnum", "Déterminant numéral"]], "labels2": null, "nom": "Exercice 3", "titre": "Les natures de déterminants"}, "c65-sujet": {"moteur": "tv", "labels": null, "labels2": null, "nom": "Exercice 4", "titre": "Trouver le sujet du verbe"}, "c65-codcoi": {"moteur": "tm", "labels": [["cod", "COD"], ["coi", "COI"], ["att", "Attribut du sujet"]], "labels2": [["nnc", "Nom commun"], ["nnp", "Nom propre"], ["ngn", "Groupe nominal"], ["ngp", "Groupe prépositionnel"], ["nppers", "Pronom personnel"], ["nprel", "Pronom relatif"], ["nadj", "Adjectif qualificatif"], ["ngadj", "Groupe adjectival"], ["ngpart", "Groupe participial"], ["nadv", "Adverbe"], ["ngadv", "Groupe adverbial"], ["nginf", "Groupe infinitif"], ["nger", "Gérondif"], ["nvb", "Verbe"], ["ninf", "Verbe à l'infinitif"], ["npp", "Participe passé"], ["npind", "Pronom indéfini"], ["npsrel", "Proposition subordonnée relative"], ["npsconj", "Proposition subordonnée conjonctive"]], "nom": "Exercice 5", "titre": "COD, COI ou attribut du sujet ?"}, "c65-cc": {"moteur": "tm", "labels": [["ccl", "CC de lieu"], ["cct", "CC de temps"], ["ccm", "CC de manière"], ["ccc", "CC de cause"], ["ccb", "CC de but"]], "labels2": [["nnc", "Nom commun"], ["nnp", "Nom propre"], ["ngn", "Groupe nominal"], ["ngp", "Groupe prépositionnel"], ["nppers", "Pronom personnel"], ["nprel", "Pronom relatif"], ["nadj", "Adjectif qualificatif"], ["ngadj", "Groupe adjectival"], ["ngpart", "Groupe participial"], ["nadv", "Adverbe"], ["ngadv", "Groupe adverbial"], ["nginf", "Groupe infinitif"], ["nger", "Gérondif"], ["nvb", "Verbe"], ["ninf", "Verbe à l'infinitif"], ["npp", "Participe passé"], ["npind", "Pronom indéfini"], ["npsrel", "Proposition subordonnée relative"], ["npsconj", "Proposition subordonnée conjonctive"]], "nom": "Exercice 6", "titre": "Les compléments circonstanciels"}, "c65-gn": {"moteur": "tm", "labels": [["epi", "Épithète"], ["cdn", "Complément du nom"], ["app", "Apposition"]], "labels2": [["nnc", "Nom commun"], ["nnp", "Nom propre"], ["ngn", "Groupe nominal"], ["ngp", "Groupe prépositionnel"], ["nppers", "Pronom personnel"], ["nprel", "Pronom relatif"], ["nadj", "Adjectif qualificatif"], ["ngadj", "Groupe adjectival"], ["ngpart", "Groupe participial"], ["nadv", "Adverbe"], ["ngadv", "Groupe adverbial"], ["nginf", "Groupe infinitif"], ["nger", "Gérondif"], ["nvb", "Verbe"], ["ninf", "Verbe à l'infinitif"], ["npp", "Participe passé"], ["npind", "Pronom indéfini"], ["npsrel", "Proposition subordonnée relative"], ["npsconj", "Proposition subordonnée conjonctive"]], "nom": "Exercice 7", "titre": "Épithète, complément du nom ou apposition ?"}, "c65-accsv": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 8", "titre": "L'accord du verbe : les cas difficiles"}, "c65-ppa": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 9", "titre": "L'accord du participe passé"}, "c65-accgn": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 10", "titre": "L'accord des adjectifs : les cas difficiles"}, "c65-bilannf": {"moteur": "tm", "labels": [["nc", "Nom commun"], ["np", "Nom propre"], ["adj", "Adjectif qualificatif"], ["pron", "Pronom"], ["pron.nppers", "Pronom personnel"], ["pron.nprel", "Pronom relatif"], ["pron.npind", "Pronom indéfini"], ["pron.nppos", "Pronom possessif"], ["pron.npdem", "Pronom démonstratif"], ["pron.npint", "Pronom interrogatif"]], "labels2": [["suj", "Sujet"], ["cod", "COD"], ["coi", "COI"], ["att", "Attribut du sujet"], ["ccirc", "Complément circonstanciel"], ["epi", "Épithète"], ["cdn", "Complément du nom"], ["app", "Apposition"]], "nom": "Bilan 1", "titre": "Nature et fonction des mots"}, "c65-bilanacc": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Bilan 2", "titre": "Tous les accords"}, "c65-ps": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 1", "titre": "Le passé simple à toutes les personnes"}, "c65-tcomp": {"moteur": "tm", "labels": [["pc", "Passé composé"], ["pqp", "Plus-que-parfait"], ["pa", "Passé antérieur"], ["fa", "Futur antérieur"]], "labels2": null, "nom": "Exercice 2", "titre": "Les temps composés de l'indicatif"}, "c65-fa": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 3", "titre": "Le futur antérieur"}, "c65-subj": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 4", "titre": "Le subjonctif présent"}, "c65-indsubj": {"moteur": "tm", "labels": [["mind", "Indicatif"], ["msub", "Subjonctif"]], "labels2": null, "nom": "Exercice 5", "titre": "Indicatif ou subjonctif ?"}, "c65-cond": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 6", "titre": "Le conditionnel présent"}, "c65-modes": {"moteur": "tm", "labels": [["mind", "Indicatif"], ["msub", "Subjonctif"], ["mcond", "Conditionnel"], ["mimp", "Impératif"], ["minf", "Infinitif"], ["mpart", "Participe"], ["mger", "Gérondif"]], "labels2": null, "nom": "Exercice 7", "titre": "Les sept modes du verbe"}, "c65-vpres": {"moteur": "tm", "labels": [["vpe", "Présent d'énonciation"], ["vph", "Présent d'habitude"], ["vpv", "Présent de vérité générale"]], "labels2": null, "nom": "Exercice 8", "titre": "Les valeurs du présent"}, "c65-plans": {"moteur": "tm", "labels": [["p1", "Passé simple de premier plan"], ["desc", "Imparfait de description (arrière-plan)"], ["hab", "Imparfait d'habitude (arrière-plan)"], ["vpn", "Présent de narration"]], "labels2": null, "nom": "Exercice 9", "titre": "Premier plan et arrière-plan du récit"}, "c65-transp": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 10", "titre": "Transposer un récit au passé"}, "temps1-c65-bilantm": {"moteur": "tm", "labels": [["pres", "Présent"], ["imp", "Imparfait"], ["ps", "Passé simple"], ["fut", "Futur simple"], ["pc", "Passé composé"], ["pqp", "Plus-que-parfait"], ["pa", "Passé antérieur"], ["fa", "Futur antérieur"], ["passe", "Passé"]], "labels2": [["ind", "Indicatif"], ["cond", "Conditionnel"], ["subj", "Subjonctif"], ["imp", "Impératif"], ["inf", "Infinitif"], ["part", "Participe"], ["ger", "Gérondif"]], "nom": "Bilan 1", "titre": "Reconnaître les temps et les modes"}, "c65-bontemps": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Bilan 2", "titre": "Écrire un récit au passé"}, "c65-typfor": {"moteur": "tm", "labels": [["decl", "Déclarative"], ["inter", "Interrogative"], ["imper", "Impérative"]], "labels2": [["ffa", "Affirmative"], ["ffn", "Négative"], ["ffae", "Affirmative et exclamative"], ["ffne", "Négative et exclamative"]], "nom": "Exercice 1", "titre": "Le type et la forme de chaque phrase"}, "c65-negtp": {"moteur": "tm", "labels": [["ntot", "Négation totale"], ["npart", "Négation partielle"]], "labels2": null, "nom": "Exercice 2", "titre": "Négation totale ou négation partielle ?"}, "c65-intpt": {"moteur": "tm", "labels": [["itot", "Interrogation totale"], ["ipart", "Interrogation partielle"]], "labels2": null, "nom": "Exercice 3", "titre": "Interrogation totale ou interrogation partielle ?"}, "c65-int3": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 4", "titre": "Poser une question par l'inversion du sujet"}, "c65-nbprop": {"moteur": "tm", "labels": [["prop1", "Une proposition"], ["prop2", "Deux propositions"], ["prop3", "Trois propositions"]], "labels2": null, "nom": "Exercice 5", "titre": "Combien de propositions ?"}, "c65-jcs": {"moteur": "tm", "labels": [["jux", "Propositions juxtaposées"], ["coo", "Propositions coordonnées"], ["subo", "Principale et subordonnée"]], "labels2": null, "nom": "Exercice 6", "titre": "Juxtaposées, coordonnées, ou principale et subordonnée ?"}, "c65-princsub": {"moteur": "tm", "labels": [["pindep", "Indépendante"], ["pprinc", "Principale"], ["psubo", "Subordonnée"]], "labels2": null, "nom": "Exercice 7", "titre": "Indépendante, principale ou subordonnée ?"}, "c65-relconj": {"moteur": "tm", "labels": [["srel", "Subordonnée relative"], ["sconj", "Subordonnée conjonctive"]], "labels2": null, "nom": "Exercice 8", "titre": "Subordonnée relative ou subordonnée conjonctive ?"}, "c65-liens": {"moteur": "tm", "labels": [["ladd", "Addition"], ["lopp", "Opposition"], ["lcau", "Cause"], ["lcsq", "Conséquence"], ["lalt", "Choix"], ["ltps", "Temps"]], "labels2": null, "nom": "Exercice 9", "titre": "Les mots de liaison"}, "c65-ddi": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 10", "titre": "Du discours direct au discours indirect"}, "formes-65": {"moteur": "sx", "labels": null, "labels2": null, "nom": "Bilan 1", "titre": "Reconnaître le type et la forme des phrases"}, "c65-transfo": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Bilan 2", "titre": "Transformer les phrases"}, "c43-actpass": {"moteur": "tm", "labels": [["vact", "Forme active"], ["vpass", "Forme passive"]], "labels2": null, "nom": "Exercice 1", "titre": "Forme active ou forme passive ?"}, "c43-passif": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 2", "titre": "Mettre à la forme passive, et pourquoi"}, "c43-impers": {"moteur": "tm", "labels": [["tpers", "Tournure personnelle"], ["timp", "Tournure impersonnelle"], ["vimpers", "Verbe impersonnel"]], "labels2": null, "nom": "Exercice 3", "titre": "Tournure personnelle, tournure impersonnelle ou verbe impersonnel ?"}, "c43-imps": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 4", "titre": "La tournure impersonnelle, et pourquoi"}, "c43-ddtype": {"moteur": "tm", "labels": [["ddir", "Discours direct"], ["ddind", "Discours indirect"], ["dlib", "Discours indirect libre"]], "labels2": null, "nom": "Exercice 5", "titre": "Discours direct, indirect ou indirect libre ?"}, "c43-ddi": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 6", "titre": "Le discours indirect au passé"}, "c43-natsub": {"moteur": "tm", "labels": [["srel", "Subordonnée relative"], ["scomp", "Conjonctive complétive"], ["scirc", "Conjonctive circonstancielle"], ["sint", "Interrogative indirecte"], ["sinf", "Infinitive"], ["spart", "Participiale"]], "labels2": null, "nom": "Exercice 7", "titre": "La nature des propositions subordonnées"}, "c43-circ": {"moteur": "tm", "labels": [["vtps", "CC de temps"], ["vcau", "CC de cause"], ["vcsq", "CC de conséquence"], ["vbut", "CC de but"], ["vconc", "CC d'opposition (concession)"], ["vcond", "CC de condition (hypothèse)"], ["vcomp", "CC de manière (comparaison)"]], "labels2": [["nnc", "Nom commun"], ["nnp", "Nom propre"], ["ngn", "Groupe nominal"], ["ngp", "Groupe prépositionnel"], ["nppers", "Pronom personnel"], ["nprel", "Pronom relatif"], ["nadj", "Adjectif qualificatif"], ["ngadj", "Groupe adjectival"], ["ngpart", "Groupe participial"], ["nadv", "Adverbe"], ["ngadv", "Groupe adverbial"], ["nginf", "Groupe infinitif"], ["nger", "Gérondif"], ["nvb", "Verbe"], ["ninf", "Verbe à l'infinitif"], ["npp", "Participe passé"], ["npind", "Pronom indéfini"], ["npsrel", "Proposition subordonnée relative"], ["npsconj", "Proposition subordonnée conjonctive"]], "nom": "Exercice 8", "titre": "Le sens des subordonnées circonstancielles"}, "c43-moyens": {"moteur": "tm", "labels": [["xcoo", "Conjonction de coordination"], ["xsub", "Conjonction de subordination"], ["xprep", "Préposition"], ["xadv", "Adverbe"]], "labels2": [["rcau", "Cause"], ["rcsq", "Conséquence"], ["ropp", "Opposition"], ["rbut", "But"], ["rtps", "Temps"]], "nom": "Exercice 9", "titre": "Quatre moyens pour exprimer un rapport logique"}, "c43-reform": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 10", "titre": "Exprimer autrement la cause, la conséquence, l'opposition"}, "formes-43": {"moteur": "sx", "labels": null, "labels2": null, "nom": "Bilan 1", "titre": "Reconnaître le type et la forme des phrases"}, "c43-transfo": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Bilan 2", "titre": "Transformer les phrases, et dire pourquoi"}, "c43-double": {"moteur": "tm", "labels": [["nc", "Nom commun"], ["np", "Nom propre"], ["det", "Déterminant"], ["adj", "Adjectif qualificatif"], ["pron", "Pronom"], ["verbe", "Verbe"], ["adv", "Adverbe"], ["prep", "Préposition"], ["cc", "Conjonction de coordination"], ["csub", "Conjonction de subordination"], ["det.partd", "Article défini"], ["det.parti", "Article indéfini"], ["det.partp", "Article partitif"], ["det.dposs", "Déterminant possessif"], ["det.ddem", "Déterminant démonstratif"], ["det.ddind", "Déterminant indéfini"], ["pron.nppers", "Pronom personnel"], ["pron.nprel", "Pronom relatif"], ["pron.npind", "Pronom indéfini"], ["pron.nppos", "Pronom possessif"], ["pron.npdem", "Pronom démonstratif"], ["pron.npint", "Pronom interrogatif"]], "labels2": null, "nom": "Exercice 1", "titre": "Les mots qui changent de nature"}, "c43-relfn": {"moteur": "tm", "labels": [["rsuj", "Sujet"], ["rcod", "COD"], ["rcoi", "COI"], ["rcdn", "Complément du nom"], ["rcc", "Complément circonstanciel"]], "labels2": [["nnc", "Nom commun"], ["nnp", "Nom propre"], ["ngn", "Groupe nominal"], ["ngp", "Groupe prépositionnel"], ["nppers", "Pronom personnel"], ["nprel", "Pronom relatif"], ["nadj", "Adjectif qualificatif"], ["ngadj", "Groupe adjectival"], ["ngpart", "Groupe participial"], ["nadv", "Adverbe"], ["ngadv", "Groupe adverbial"], ["nginf", "Groupe infinitif"], ["nger", "Gérondif"], ["nvb", "Verbe"], ["ninf", "Verbe à l'infinitif"], ["npp", "Participe passé"], ["npind", "Pronom indéfini"], ["npsrel", "Proposition subordonnée relative"], ["npsconj", "Proposition subordonnée conjonctive"]], "nom": "Exercice 2", "titre": "La fonction du pronom relatif"}, "c43-fn": {"moteur": "tm", "labels": [["suj", "Sujet"], ["cod", "COD"], ["coi", "COI"], ["cos", "COS (complément d'objet second)"], ["att", "Attribut du sujet"], ["attcod", "Attribut du COD"], ["cag", "Complément d'agent"], ["ccirc", "Complément circonstanciel"]], "labels2": [["nnc", "Nom commun"], ["nnp", "Nom propre"], ["ngn", "Groupe nominal"], ["ngp", "Groupe prépositionnel"], ["nppers", "Pronom personnel"], ["nprel", "Pronom relatif"], ["nadj", "Adjectif qualificatif"], ["ngadj", "Groupe adjectival"], ["ngpart", "Groupe participial"], ["nadv", "Adverbe"], ["ngadv", "Groupe adverbial"], ["nginf", "Groupe infinitif"], ["nger", "Gérondif"], ["nvb", "Verbe"], ["ninf", "Verbe à l'infinitif"], ["npp", "Participe passé"], ["npind", "Pronom indéfini"], ["npsrel", "Proposition subordonnée relative"], ["npsconj", "Proposition subordonnée conjonctive"]], "nom": "Exercice 3", "titre": "Toutes les fonctions dans la phrase"}, "c43-cc": {"moteur": "tm", "labels": [["cct", "CC de temps"], ["ccl", "CC de lieu"], ["ccm", "CC de manière"], ["ccmoy", "CC de moyen"], ["ccc", "CC de cause"], ["ccb", "CC de but"], ["ccacc", "CC d'accompagnement"], ["ccconc", "CC d'opposition (concession)"], ["ccsq", "CC de conséquence"], ["cccomp", "CC de comparaison"], ["cccond", "CC de condition (hypothèse)"]], "labels2": [["nnc", "Nom commun"], ["nnp", "Nom propre"], ["ngn", "Groupe nominal"], ["ngp", "Groupe prépositionnel"], ["nppers", "Pronom personnel"], ["nprel", "Pronom relatif"], ["nadj", "Adjectif qualificatif"], ["ngadj", "Groupe adjectival"], ["ngpart", "Groupe participial"], ["nadv", "Adverbe"], ["ngadv", "Groupe adverbial"], ["nginf", "Groupe infinitif"], ["nger", "Gérondif"], ["nvb", "Verbe"], ["ninf", "Verbe à l'infinitif"], ["npp", "Participe passé"], ["npind", "Pronom indéfini"], ["npsrel", "Proposition subordonnée relative"], ["npsconj", "Proposition subordonnée conjonctive"]], "nom": "Exercice 4", "titre": "Le sens des compléments circonstanciels"}, "c43-expn": {"moteur": "tm", "labels": [["epi", "Épithète"], ["cdn", "Complément du nom"], ["app", "Apposition"], ["cant", "Complément de l'antécédent"]], "labels2": [["nnc", "Nom commun"], ["nnp", "Nom propre"], ["ngn", "Groupe nominal"], ["ngp", "Groupe prépositionnel"], ["nppers", "Pronom personnel"], ["nprel", "Pronom relatif"], ["nadj", "Adjectif qualificatif"], ["ngadj", "Groupe adjectival"], ["ngpart", "Groupe participial"], ["nadv", "Adverbe"], ["ngadv", "Groupe adverbial"], ["nginf", "Groupe infinitif"], ["nger", "Gérondif"], ["nvb", "Verbe"], ["ninf", "Verbe à l'infinitif"], ["npp", "Participe passé"], ["npind", "Pronom indéfini"], ["npsrel", "Proposition subordonnée relative"], ["npsconj", "Proposition subordonnée conjonctive"]], "nom": "Exercice 5", "titre": "Les expansions du nom, et pourquoi"}, "c43-homo": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 6", "titre": "Les homophones grammaticaux"}, "c43-ppr": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 7", "titre": "Le participe passé des verbes pronominaux"}, "c43-conno": {"moteur": "tm", "labels": [["melio", "Mélioratif"], ["pejo", "Péjoratif"], ["neutre", "Neutre"]], "labels2": null, "nom": "Exercice 8", "titre": "Mots mélioratifs et péjoratifs : le regard du narrateur"}, "c43-nomin": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 9", "titre": "La nominalisation, et pourquoi"}, "c43-imparf": {"moteur": "tm", "labels": [["idesc", "Imparfait de description"], ["ihab", "Imparfait d'habitude"], ["idur", "Imparfait d'action en cours"], ["ipol", "Imparfait d'atténuation (demande polie)"], ["ihyp", "Imparfait d'hypothèse (après si)"]], "labels2": null, "nom": "Exercice 1", "titre": "Les valeurs de l'imparfait"}, "c43-pspc": {"moteur": "tm", "labels": [["vps1", "Passé simple de premier plan"], ["vpcant", "Passé composé d'antériorité"]], "labels2": null, "nom": "Exercice 2", "titre": "La valeur du passé simple et du passé composé"}, "c43-cond": {"moteur": "tm", "labels": [["cfut", "Conditionnel futur dans le passé"], ["chyp", "Conditionnel d'hypothèse (avec si)"], ["cpol", "Conditionnel de politesse"], ["csouh", "Conditionnel de souhait"], ["cinc", "Conditionnel d'information non confirmée"]], "labels2": null, "nom": "Exercice 3", "titre": "Les valeurs du conditionnel"}, "c43-hyp": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 4", "titre": "Le système hypothétique"}, "c43-subj": {"moteur": "tm", "labels": [["svol", "Subjonctif exprimant la volonté ou l'obligation"], ["ssent", "Subjonctif exprimant un sentiment"], ["sdout", "Subjonctif exprimant le doute ou la possibilité"], ["sbut", "Subjonctif exprimant le but"], ["sconc", "Subjonctif exprimant la concession"], ["stps", "Subjonctif exprimant le temps"]], "labels2": null, "nom": "Exercice 5", "titre": "Les valeurs du subjonctif"}, "c43-modal": {"moteur": "tm", "labels": [["mcert", "Certain"], ["mprob", "Probable"], ["mposs", "Possible"], ["mirr", "Hypothétique"]], "labels2": null, "nom": "Exercice 6", "titre": "Certain, probable, possible ou hypothétique : la modalisation"}, "pres2passe": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Exercice 10", "titre": "Transformer un texte au système du présent en texte au système du passé"}, "temps1-c43-bilantm": {"moteur": "tm", "labels": [["pres", "Présent"], ["imp", "Imparfait"], ["ps", "Passé simple"], ["fut", "Futur simple"], ["pc", "Passé composé"], ["pqp", "Plus-que-parfait"], ["pa", "Passé antérieur"], ["fa", "Futur antérieur"], ["passe", "Passé"]], "labels2": [["ind", "Indicatif"], ["cond", "Conditionnel"], ["subj", "Subjonctif"], ["imp", "Impératif"], ["inf", "Infinitif"], ["part", "Participe"], ["ger", "Gérondif"]], "nom": "Bilan 1", "titre": "Reconnaître les temps et les modes"}, "c43-bilantps": {"moteur": "tf", "labels": null, "labels2": null, "nom": "Bilan 2", "titre": "Choisir le temps, et savoir pourquoi"}};
+const estTextes = (paras) => paras.some((p) => p.style === 'titre' && /^\s*textes\b/i.test(p.texte)) || paras.some((p) => p.style === 'titre' && /\[textes-[\w-]+\]/.test(p.texte));
+function textesDepuisWord(paras) {
+  const avis = [], data = {}, ordre = [];
+  const titre = (paras.find((p) => p.style === 'titre') || {}).texte || '';
+  const mF = titre.match(/\[(textes-[\w-]+)\]/);
+  if (!mF) avis.push('Le titre du document doit finir par le nom du fichier entre crochets, par exemple [textes-ce-mots].');
+  let ex = null, tx = null;
+  for (const p of paras) {
+    const t = p.texte.replace(/\s+/g, ' ').trim();
+    if (p.style === 't1') {
+      const m = t.match(/\[([\w-]+)\]\s*$/); tx = null;
+      if (!m) { avis.push(`« ${t} » : il manque le code de l'exercice entre crochets à la fin, par exemple [ce-noms].`); ex = null; continue; }
+      if (!EXERCICES[m[1]]) { avis.push(`« ${t} » : je ne connais pas l'exercice [${m[1]}].`); ex = null; continue; }
+      ex = { cle: m[1], titre: t.replace(/\s*\[[\w-]+\]\s*$/, ''), textes: [] }; data[m[1]] = ex; ordre.push(m[1]);
+    } else if (p.style === 't2') {
+      if (!ex) continue;
+      tx = { titre: t, lignes: [] }; ex.textes.push(tx);
+    } else if (ex && tx && t) tx.lignes.push(t);
+  }
+  const sortie = {}, resume = [];
+  for (const cle of ordre) {
+    const ex = data[cle], C = EXERCICES[cle];
+    const L = ex.textes.filter((x) => x.lignes.length).map((x, k) => ({ titre: x.titre, texte: versInterne(C.moteur, x.lignes.join(' '), C.labels, avis, `${ex.titre}, texte ${k + 1} « ${x.titre} »`, C.labels2, C.labels2opt) }));
+    const nb = L.map((x) => (x.texte.match(/\{/g) || []).length);
+    for (let k = 1; k < nb.length; k++) if (nb[k] < nb[k - 1]) { avis.push(`${ex.titre} : le texte ${k + 1} (${nb[k]} éléments) est plus court que le texte ${k} (${nb[k - 1]}) : l'application les classera du plus court au plus long.`); break; }
+    if (!L.length) { avis.push(`${ex.titre} : aucun texte trouvé (chaque texte commence par un titre en style « Titre 2 »).`); continue; }
+    sortie[cle] = { moteur: C.moteur, textes: L };
+    resume.push({ titre: ex.titre, moteur: C.moteur, textes: L, nb });
+  }
+  return { fichier: mF ? mF[1] : 'textes', titre, sortie, resume, avis };
+}
+const surligne = (t) => echap(t).replace(/\{([^{}]*)\}/g, '<mark>$1</mark>');
+function apercuTextes(r) {
+  const unite = { tv: 'à trouver', tm: 'étiquettes', tf: 'à écrire', sx: 'phrases' };
+  return `<!doctype html><meta charset="utf-8"><style>body{font-family:Arial,sans-serif;margin:16px;color:#222;line-height:1.6}h1{font-size:1.2rem}h2{font-size:1.05rem;color:#1c3a8a;margin:22px 0 6px}h3{font-size:.95rem;margin:10px 0 2px}h3 small{color:#777;font-weight:normal}p{margin:0 0 8px}mark{background:#fff1b8;border-radius:3px;padding:0 2px}</style>
+  <h1>${echap(r.titre)}</h1>${r.resume.map((e) => `<h2>${echap(e.titre)} <small>(${e.textes.length} textes : ${e.nb.join(', ')} ${unite[e.moteur]})</small></h2>${e.textes.map((t, k) => `<h3>${k + 1}. ${echap(t.titre)} <small>${e.nb[k]} ${unite[e.moteur]}</small></h3><p>${surligne(t.texte)}</p>`).join('')}`).join('')}`;
+}
+function textesJs(r, word) {
+  return `/* ${r.fichier}.js : textes des exercices de MNEMOGRAM, fabriqués par l'atelier de textes ${TOOL_VERSION}\n   à partir du Word « ${word} », le ${new Date().toLocaleString('fr-FR')}. Ne pas modifier à la main : corriger le Word. */\nwindow.MNEMO_TEXTES = Object.assign(window.MNEMO_TEXTES || {}, ${JSON.stringify(r.sortie, null, 1)});\n`;
+}
+
+/* v17 : l'atelier n'est plus un éditeur. On écrit dans Word ; l'atelier lit le Word et fabrique la fiche.
+   Rien n'est gardé dans le navigateur : ce qui compte est le fichier Word, enregistré par Word. */
+const $ = (id) => document.getElementById(id);
+$('ver').textContent = TOOL_VERSION;
+let courant = null;
+function etat(type, t) { const s = $('st'); s.className = `st ${type}`; s.textContent = t; }
+async function ouvrir(f) {
+  if (!f) return;
+  if (!/\.docx$/i.test(f.name)) { etat('warn', `« ${f.name} » n'est pas un fichier Word .docx. (Si c'est un vieux .doc, enregistrez-le d'abord dans Word au format .docx.)`); return; }
+  try {
+    const buf = await f.arrayBuffer(), paras = await paragraphesWord(buf);
+    if (estTextes(paras)) {
+      const r = textesDepuisWord(paras), js = textesJs(r, f.name);
+      courant = { html: js, nom: `${r.fichier}.js`, word: f.name, js: true };
+      $('apercu').srcdoc = apercuTextes(r);
+      $('bSave').disabled = !Object.keys(r.sortie).length;
+      etat('', `Word lu : « ${f.name} » → ${Object.keys(r.sortie).length} exercices, ${r.resume.reduce((n, e) => n + e.textes.length, 0)} textes. Vérifiez l'aperçu, puis appuyez sur « 2. Enregistrer pour l'application » : le fichier s'appellera ${courant.nom}.`);
+      $('avis').classList.toggle('hidden', !r.avis.length);
+      $('avis').innerHTML = r.avis.length ? `<strong>À vérifier dans le Word :</strong><ul>${r.avis.map((a) => `<li>${a.replace(/</g, '&lt;')}</li>`).join('')}</ul>` : '';
+      return;
+    }
+    const { data, avis } = await ficheDepuisWord(buf);
+    const html = ficheHtml(data);
+    courant = { html, nom: nomFiche(data), word: f.name };
+    $('apercu').srcdoc = html;
+    $('bSave').disabled = false;
+    etat('', `Word lu : « ${f.name} » → ${data.titre || 'fiche sans titre'}, ${data.natures.length} rubriques. Vérifiez l'aperçu, puis appuyez sur « 2. Enregistrer la fiche pour l'application » : elle s'appellera ${courant.nom}.`);
+    $('avis').classList.toggle('hidden', !avis.length);
+    $('avis').innerHTML = avis.length ? `<strong>À vérifier dans le Word :</strong><ul>${avis.map((a) => `<li>${a.replace(/</g, '&lt;')}</li>`).join('')}</ul>` : '';
+  } catch (e) { courant = null; $('bSave').disabled = true; etat('warn', `Je n'arrive pas à lire « ${f.name} » : ${e.message}`); }
+}
+$('fWord').addEventListener('change', (e) => { ouvrir(e.target.files[0]); e.target.value = ''; });
+const zone = $('drop');
+zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('sur'); });
+zone.addEventListener('dragleave', () => zone.classList.remove('sur'));
+zone.addEventListener('drop', (e) => { e.preventDefault(); zone.classList.remove('sur'); ouvrir(e.dataTransfer.files[0]); });
+$('bSave').addEventListener('click', async () => {
+  if (!courant) return;
+  if (!window.showSaveFilePicker) {
+    /* sans la fenêtre « Enregistrer sous » : téléchargement classique */
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([courant.html], { type: courant.js ? 'text/javascript;charset=utf-8' : 'text/html;charset=utf-8' })); a.download = courant.nom; a.click();
+    etat('ok', `${courant.nom} est dans vos Téléchargements : déplacez-la dans « éléments à uploader ».`); return;
+  }
+  let h;
+  try { h = await window.showSaveFilePicker({ suggestedName: courant.nom, id: 'mnemogramfiche', startIn: 'documents', types: [courant.js ? { description: 'Textes des exercices', accept: { 'text/javascript': ['.js'] } } : { description: 'Fiche (page web)', accept: { 'text/html': ['.html'] } }] }); }
+  catch (e) { etat('warn', 'Enregistrement annulé : rien n\'a été écrit. Votre Word, lui, n\'a pas bougé.'); return; }
+  try {
+    const w = await h.createWritable(); await w.write(new Blob([courant.html], { type: courant.js ? 'text/javascript;charset=utf-8' : 'text/html;charset=utf-8' })); await w.close();
+    if ((await (await h.getFile()).text()) !== courant.html) throw new Error('relecture');
+    etat('ok', `✔ ${h.name} enregistrée à ${new Date().toTimeString().slice(0, 5)} (fabriquée à partir de « ${courant.word} »). Il reste à la déposer sur GitHub.`);
+  } catch (e) { etat('warn', 'Échec de l\'enregistrement : rien n\'a été écrit. Réessayez.'); }
+});
+</script>
+</body>
+</html>
